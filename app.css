@@ -49,3 +49,4 @@ nav{padding-bottom:calc(10px + env(safe-area-inset-bottom))}
 .kb nav{display:none}.kb .foot{padding-bottom:12px}
 button,a{-webkit-touch-callout:none;touch-action:manipulation}main{-webkit-overflow-scrolling:touch}
 .steps{background:#fff;color:#18283B;border-radius:16px;padding:16px 18px;display:flex;flex-direction:column;gap:8px}.steps ol{margin:0;padding-inline-start:22px;display:flex;flex-direction:column;gap:6px}
+.in{display:flex;flex-direction:column;gap:8px;padding-inline-start:12px;border-inline-start:3px solid #1F6E7C}.day{background:#E8EDF3}

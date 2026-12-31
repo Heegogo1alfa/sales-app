@@ -6,7 +6,7 @@ const store = {
 };
 const D = { conn: store.get('conn', null), users: store.get('users', []), data: store.get('data', {}), queue: store.get('queue', []), cancels: store.get('cancels', []), pins: store.get('pins', {}) };
 const save = (k) => store.set(k, D[k]);
-const S = { screen: D.conn ? 'login' : 'pair', user: '', pin: '', msg: '', q: '', cart: {}, final: null, pay: 'usd', note: '', open: null, reason: '', period: 'day', sync: 'idle', err: '', last: null };
+const S = { screen: D.conn ? 'login' : 'pair', user: '', pin: '', msg: '', q: '', cart: {}, final: null, pay: 'usd', note: '', open: null, reason: '', period: 'day', range: 'day', day: '', hist: null, histAt: 0, histErr: '', sync: 'idle', err: '', last: null };
 const PAY = { usd: 'كاش دولار', ll: 'كاش ليرة', whish: 'Whish / OMT', card: 'بطاقة' };
 const PAYNAME = { 'Cash USD': PAY.usd, 'Cash LL': PAY.ll, 'Whish / OMT': PAY.whish, 'Card': PAY.card };
 const REASONS = ['خطأ بالإدخال', 'الزبون رجّع القطعة', 'سبب آخر'];
@@ -18,7 +18,8 @@ const usd = (n) => '<span class="l">' + (n < 0 ? '−' : '') + '$' + num(Math.ab
 const ll = (n) => '<span class="l">' + Math.round(n * (cat().rate || 90000)).toLocaleString('en-US') + ' ل.ل</span>';
 const digits = (s) => String(s).replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[٫,،]/g, '.');
 const norm = (s) => digits(String(s).toLowerCase()).replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
-const today = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
+const ymd = (d) => { const p = (n) => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
+const today = () => ymd(new Date());
 const time = () => new Date().toTimeString().slice(0, 5);
 const cat = () => D.data.cat || { items: [], rate: 90000, limit: 10 };
 const mine = () => (D.data.view || {})[S.user] || { orders: [], summary: null };
@@ -56,6 +57,7 @@ async function sync(pin) {
       D.queue = D.queue.filter((o) => !sent.has(o.id)); save('queue');
       const okc = new Set(res.cancelled.map((x) => x.id));
       res.cancelled.forEach((x) => { if (!x.ok) bad.push('الإلغاء لم يُقبل، راجع المالك'); });
+      res.cancelled.forEach((x) => { const h = x.ok && (S.hist || []).find((o) => o.id === x.id), c = D.cancels.find((y) => y.id === x.id); if (h && c) h.reason = c.reason; });
       D.cancels = D.cancels.filter((c) => !okc.has(c.id)); save('cancels');
       S.sync = 'idle'; S.err = '';
       if (bad.length) toast(bad[0]);
@@ -70,6 +72,19 @@ async function sync(pin) {
   if (again) { again = false; if (S.pinOk && S.err !== 'net') setTimeout(sync, 50); }
   return res;
 }
+// earlier orders, for the owner only; loaded when asked for and not kept on the phone
+let histBusy = false;
+async function loadHist(force) {
+  if (histBusy || (!force && S.hist && Date.now() - S.histAt < 60000)) return;
+  histBusy = true; S.histErr = ''; render(true);
+  const user = S.user; let r = null;
+  try { r = await call({ action: 'sync', user, pin: S.pinOk, orders: [], cancels: [], history: true }); } catch (e) {}
+  histBusy = false;
+  if (user !== S.user || !S.pinOk) return;
+  if (r && r.ok && r.history) { S.hist = r.history; S.histAt = Date.now(); }
+  else S.histErr = !r ? 'ما في اتصال. الطلبات القديمة بدها انترنت.' : r.ok ? 'لازم تحديث السكريبت بالملف (Deploy > New version).' : 'الملف ما عم يجاوب. جرّب بعد شوي.';
+  if (S.screen === 'orders') render(true);
+}
 const pending = () => D.queue.length + D.cancels.length;
 setInterval(() => { if (S.pinOk && !document.hidden && (pending() || Date.now() - (mine().at || 0) > 180000)) sync(); }, 30000);
 addEventListener('online', () => S.pinOk && sync());
@@ -80,8 +95,16 @@ function reserved() { const m = {}; D.queue.forEach((o) => { if (!D.cancels.some
 function orders() {
   const own = isOwner(), t = today(), seen = new Set(D.queue.map((o) => o.id));
   const all = D.queue.filter((o) => own || o.by === S.user).slice().reverse().map((o) => Object.assign({ wait: true, reason: '' }, o)).concat(mine().orders.filter((o) => !seen.has(o.id)));
-  return all.filter((o) => o.date === t || o.wait).map((o) => { const c = D.cancels.find((x) => x.id === o.id); return c ? Object.assign({}, o, { reason: c.reason, wait: true }) : o; });
+  return all.filter((o) => o.date === t || o.wait).map(marked);
 }
+const marked = (o) => { const c = D.cancels.find((x) => x.id === o.id); return c ? Object.assign({}, o, { reason: c.reason, wait: true }) : o; };
+function ranged() {
+  const now = orders(); if (!isOwner() || S.range === 'day') return now;
+  const t = today(), d = new Date(); d.setDate(d.getDate() - 29);
+  const from = S.range === 'month' ? t.slice(0, 8) + '01' : ymd(d), seen = new Set(now.map((o) => o.id));
+  return now.concat((S.hist || []).filter((o) => o.date >= from && !seen.has(o.id)).map(marked)).sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+}
+const dayName = (s) => { const p = s.split('-'); return new Intl.DateTimeFormat('ar-LB', { weekday: 'long' }).format(new Date(+p[0], p[1] - 1, +p[2])) + ' <span class="l">' + p[2] + '/' + p[1] + '</span>'; };
 const item = (c) => cat().items.find((i) => i.c === +c);
 const lines = () => Object.keys(S.cart).map((c) => ({ i: item(c), q: S.cart[c] })).filter((l) => l.i);
 const sub = () => r2(lines().reduce((t, l) => t + l.i.p * l.q, 0));
@@ -145,13 +168,21 @@ const V = {
     ${S.last.no ? '<div class="ok">وصل على الملف الرئيسي وتعدّل المخزون</div>' : `<div class="warn">${S.sync === 'busy' ? 'محفوظ على التلفون، وعم ينبعت...' : 'محفوظ على التلفون. بينبعت لحاله لما يرجع الاتصال والتطبيق مفتوح.'}</div>`}<div class="g"></div>
     <button class="go" data-a="new" style="width:100%">طلب جديد</button><button class="alt" data-a="go" data-v="home" style="width:100%">الرئيسية</button></div>`,
   orders() {
-    const os = orders(), own = isOwner();
-    return head(own ? 'كل مبيعات اليوم' : 'مبيعاتي اليوم') + `<main><div id="st">${status()}</div>${os.map((o) => `<button class="ord r" data-a="open" data-v="${o.id}"><span class="g"><span class="b">${o.no ? 'طلب ' + esc(o.no) : 'طلب جديد'}</span><br><span class="m s">${own ? esc(o.by) + ' · ' : ''}<span class="l">${esc(o.time)}</span> · ${esc(PAY[o.pay] || PAYNAME[o.pay] || o.pay)}${o.wait ? ' · بعده ما وصل' : ''}</span></span><span style="text-align:end"><span class="b ${o.reason ? 'x' : ''}" style="font-size:20px">${usd(o.total)}</span>${o.reason ? '<br><span class="red s">ملغى</span>' : ''}</span></button>`).join('')}
-    ${os.length ? `<div class="r b" style="padding:4px 16px"><span>المجموع بدون الملغى</span>${usd(os.filter((o) => !o.reason).reduce((t, o) => t + o.total, 0))}</div>` : '<div class="m" style="text-align:center;padding:40px 0">ما في مبيعات اليوم بعد.</div>'}</main>` + nav();
+    const own = isOwner(), os = ranged(), live = os.filter((o) => !o.reason), sum = (a) => a.filter((o) => !o.reason).reduce((t, o) => t + o.total, 0), long = own && S.range !== 'day';
+    const row = (o) => `<button class="ord r" data-a="open" data-v="${o.id}"><span class="g"><span class="b">${o.no ? 'طلب ' + esc(o.no) : 'طلب جديد'}</span><br><span class="m s">${own ? esc(o.by) + ' · ' : ''}<span class="l">${esc(o.time)}</span> · ${esc(PAY[o.pay] || PAYNAME[o.pay] || o.pay)}${o.wait ? ' · بعده ما وصل' : ''}</span></span><span style="text-align:end"><span class="b ${o.reason ? 'x' : ''}" style="font-size:20px">${usd(o.total)}</span>${o.reason ? '<br><span class="red s">ملغى</span>' : ''}</span></button>`;
+    const total = `<div class="card r" style="flex-direction:row"><span><span class="b">المجموع بدون الملغى</span><br><span class="m s">${live.length} طلبات</span></span><span class="b" style="font-size:24px">${usd(r2(sum(os)))}</span></div>`;
+    const seg = own ? `<div class="seg" style="grid-template-columns:repeat(3,1fr)">${[['day', 'اليوم'], ['month', 'هذا الشهر'], ['30', 'آخر 30 يوم']].map((x) => `<button data-a="range" data-v="${x[0]}" class="${S.range === x[0] ? 'on' : ''}">${x[1]}</button>`).join('')}</div>` : '';
+    let body;
+    if (long && !S.hist) body = S.histErr ? `<div class="warn r"><span>${S.histErr}</span><button data-a="hist" class="alt" style="height:44px">إعادة</button></div>` : '<div class="ok">عم يتم تحميل الطلبات...</div>';
+    else if (long) {
+      const days = [...new Set(os.map((o) => o.date))];
+      body = (S.histErr ? `<div class="warn">${S.histErr}</div>` : '') + total + days.map((d) => { const a = os.filter((o) => o.date === d), open = S.day === d; return `<button class="ord r day" data-a="day" data-v="${d}" aria-expanded="${open}"><span class="g"><span class="b">${dayName(d)}</span><br><span class="m s">${a.filter((o) => !o.reason).length} طلبات${a.some((o) => o.reason) ? ' · ' + a.filter((o) => o.reason).length + ' ملغى' : ''}</span></span><span class="b" style="font-size:20px">${usd(r2(sum(a)))}</span><span class="m" style="display:flex;transform:rotate(${open ? 180 : 0}deg)">${ic('M6 9l6 6 6-6', 20)}</span></button>${open ? `<div class="in">${a.map(row).join('')}</div>` : ''}`; }).join('');
+    } else body = os.map(row).join('') + (os.length ? total : '');
+    return head(own ? 'كل المبيعات' : 'مبيعاتي اليوم') + `<main><div id="st">${status()}</div>${seg}${body}${os.length || (long && !S.hist) ? '' : '<div class="m" style="text-align:center;padding:40px 0">ما في مبيعات بعد.</div>'}</main>` + nav();
   },
   detail() {
-    const o = orders().find((x) => x.id === S.open); if (!o) return V.orders();
-    return head(o.no ? 'طلب ' + o.no : 'طلب جديد', 'orders') + `<main><div class="card"><div class="m">${esc(o.by)} · <span class="l">${esc(o.time)}</span> · ${esc(PAY[o.pay] || PAYNAME[o.pay] || o.pay)}</div>${o.lines.map((l) => `<div class="r"><span class="g">${esc(l.n)} × ${l.q}</span><span class="b">${usd(l.p * l.q)}</span></div>`).join('')}<div class="r b" style="border-top:1px solid #DFE6EE;padding-top:10px;font-size:19px"><span>المدفوع</span>${usd(o.total)}</div></div>
+    const o = ranged().find((x) => x.id === S.open); if (!o) return V.orders();
+    return head(o.no ? 'طلب ' + o.no : 'طلب جديد', 'orders') + `<main><div class="card"><div class="m">${esc(o.by)} · ${o.date === today() ? '' : dayName(o.date) + ' · '}<span class="l">${esc(o.time)}</span> · ${esc(PAY[o.pay] || PAYNAME[o.pay] || o.pay)}</div>${o.lines.map((l) => `<div class="r"><span class="g">${esc(l.n)} × ${l.q}</span><span class="b">${usd(l.p * l.q)}</span></div>`).join('')}<div class="r b" style="border-top:1px solid #DFE6EE;padding-top:10px;font-size:19px"><span>المدفوع</span>${usd(o.total)}</div></div>
     ${o.reason ? `<div class="err">هالطلب ملغى: ${esc(o.reason)}</div>` : `<div class="card"><div class="b" style="font-size:18px">إلغاء الطلب</div><div class="m s">اختر السبب. القطع بترجع على المخزون، والطلب بيضل ظاهر كملغى.</div>${REASONS.map((x) => `<button class="pick ${S.reason === x ? 'on' : ''}" data-a="reason" data-v="${x}">${x}</button>`).join('')}<button class="go" data-a="cancel" ${S.reason ? 'style="background:#A61B1B"' : 'disabled'}>تأكيد الإلغاء</button></div>`}</main>`;
   }
 };
@@ -174,8 +205,8 @@ const badBox = () => { const p = price(); return p.bad ? `<div class="err s">${p
 const paintList = () => { const f = document.activeElement, c = f && f.dataset ? f.dataset.c : null; if (c) return; $('#list').innerHTML = list(); $('#foot').innerHTML = foot(); };
 const paintPrice = () => { $('#pct').innerHTML = pcts(); $('#bad').innerHTML = badBox(); $('#foot').innerHTML = foot2(); };
 function render(keep) { const m = $('main'), y = keep && m ? m.scrollTop : 0; $('#app').innerHTML = V[S.screen](); if (y && $('main')) $('main').scrollTop = y; }
-const go = (s) => { S.screen = s; S.msg = ''; if (s === 'detail') S.reason = ''; render(); };
-function logout(msg) { S.pinOk = ''; S.pin = ''; S.cart = {}; S.screen = 'login'; S.msg = msg || ''; render(); }
+const go = (s) => { if (s === 'home') { S.range = 'day'; S.day = ''; } S.screen = s; S.msg = ''; if (s === 'detail') S.reason = ''; render(); };
+function logout(msg) { S.pinOk = ''; S.pin = ''; S.cart = {}; S.hist = null; S.range = 'day'; S.day = ''; S.screen = 'login'; S.msg = msg || ''; render(); }
 
 async function login() {
   const pin = S.pin; S.msg = ''; render();
@@ -212,10 +243,10 @@ document.addEventListener('click', (e) => {
   ({ go: () => go(v), user: () => { S.user = v; S.pin = ''; S.msg = ''; render(); }, pair, logout: () => logout(), sync: () => sync(),
     key: () => { if (S.sync === 'busy' && !S.pinOk && busy) return; S.pin = v === '⌫' ? S.pin.slice(0, -1) : (S.pin + v).slice(0, 4); if (S.pin.length === 4) login(); else render(); },
     new: () => { S.cart = {}; S.q = ''; S.final = null; S.note = ''; S.pay = 'usd'; go('order'); },
-    period: () => { S.period = v; render(true); }, inc: () => { setQty(v, (S.cart[v] || 0) + 1); if (document.activeElement.dataset.c) document.activeElement.blur(); paintList(); }, dec: () => { setQty(v, (S.cart[v] || 0) - 1); if (document.activeElement.dataset.c) document.activeElement.blur(); paintList(); },
+    period: () => { S.period = v; render(true); }, range: () => { S.range = v; S.day = ''; render(); if (v !== 'day') loadHist(); }, day: () => { S.day = S.day === v ? '' : v; render(true); }, hist: () => loadHist(true), inc: () => { setQty(v, (S.cart[v] || 0) + 1); if (document.activeElement.dataset.c) document.activeElement.blur(); paintList(); }, dec: () => { setQty(v, (S.cart[v] || 0) - 1); if (document.activeElement.dataset.c) document.activeElement.blur(); paintList(); },
     pct: () => { S.final = v === '0' ? null : pval(+v).toFixed(2); $('#fin').value = S.final === null ? sub().toFixed(2) : S.final; paintPrice(); }, pay: () => { S.pay = v; render(true); }, save: saveSale,
     open: () => { S.open = v; go('detail'); }, reason: () => { S.reason = v; render(true); },
-    cancel: () => { const o = orders().find((x) => x.id === S.open); if (!o || !S.reason) return; D.cancels.push({ id: o.id, by: S.user, date: today(), reason: S.reason }); save('cancels'); go('orders'); toast('انلغى الطلب'); sync(); } }[b.dataset.a])();
+    cancel: () => { const o = ranged().find((x) => x.id === S.open); if (!o || !S.reason) return; D.cancels.push({ id: o.id, by: S.user, date: today(), reason: S.reason }); save('cancels'); go('orders'); toast('انلغى الطلب'); sync(); } }[b.dataset.a])();
 });
 document.addEventListener('input', (e) => {
   const t = e.target;
