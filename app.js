@@ -4,7 +4,7 @@ const store = {
   get(k, d) { try { const v = window.Native ? Native.load(k) : localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { const t = JSON.stringify(v); if (window.Native) { if (!Native.save(k, t)) throw new Error('storage'); } else localStorage.setItem(k, t); }
 };
-const D = { conn: store.get('conn', null), users: store.get('users', []), data: store.get('data', {}), queue: store.get('queue', []), cancels: store.get('cancels', []), pins: store.get('pins', {}) };
+const D = { conn: store.get('conn', null), users: store.get('users', []), data: store.get('data', {}), queue: store.get('queue', []), cancels: store.get('cancels', []), edits: store.get('edits', []), pins: store.get('pins', {}) };
 const save = (k) => store.set(k, D[k]);
 const S = { screen: D.conn ? 'login' : 'pair', user: '', pin: '', msg: '', q: '', cart: {}, final: null, pay: 'usd', note: '', open: null, reason: '', period: 'day', range: 'day', day: '', hist: null, histAt: 0, histErr: '', sync: 'idle', err: '', last: null };
 const PAY = { usd: 'كاش دولار', ll: 'كاش ليرة', whish: 'Whish / OMT', card: 'بطاقة' };
@@ -68,7 +68,7 @@ async function sync(pin) {
     }
   } catch (e) { S.sync = 'fail'; S.err = 'net'; }
   busy = false;
-  if (S.pinOk) paintStatus(true);
+  if (S.pinOk) { paintStatus(true); if (res && res.ok) sendEdits(); }
   if (again) { again = false; if (S.pinOk && S.err !== 'net') setTimeout(sync, 50); }
   return res;
 }
@@ -85,7 +85,7 @@ async function loadHist(force) {
   else S.histErr = !r ? 'ما في اتصال. الطلبات القديمة بدها انترنت.' : r.ok ? 'لازم تحديث السكريبت بالملف (Deploy > New version).' : 'الملف ما عم يجاوب. جرّب بعد شوي.';
   if (S.screen === 'orders') render(true);
 }
-const pending = () => D.queue.length + D.cancels.length;
+const pending = () => D.queue.length + D.cancels.length + D.edits.length;
 setInterval(() => { if (S.pinOk && !document.hidden && (pending() || Date.now() - (mine().at || 0) > 180000)) sync(); }, 30000);
 addEventListener('online', () => S.pinOk && sync());
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.pinOk) sync(); });
@@ -116,7 +116,7 @@ function price() {
 
 // ---------- screens
 const head = (t, back, extra = '') => `<header>${back ? `<button data-a="go" data-v="${back}" aria-label="رجوع">${ic('M9 5l7 7-7 7')}</button>` : ''}<h1>${esc(t)}</h1>${extra}</header>`;
-const nav = () => `<nav>${[['home', 'الرئيسية'], ['orders', isOwner() ? 'كل المبيعات' : 'مبيعاتي']].map((n) => `<button data-a="go" data-v="${n[0]}" class="${S.screen === n[0] ? 'on' : ''}">${n[1]}</button>`).join('')}</nav>`;
+const nav = () => `<nav>${[['home', 'الرئيسية'], ['items', 'الأصناف'], ['orders', isOwner() ? 'كل المبيعات' : 'مبيعاتي']].map((n) => `<button data-a="go" data-v="${n[0]}" class="${S.screen === n[0] ? 'on' : ''}">${n[1]}</button>`).join('')}</nav>`;
 function status() {
   const n = pending(), why = { net: 'ما في اتصال بالانترنت', setup: 'الملف بحاجة إعداد من المالك', key: 'كود الاتصال غير صحيح', locked: 'محاولات كثيرة، انتظر 10 دقائق', server: 'الملف ما عم يجاوب، رح نجرّب بعد شوي' }[S.err] || '';
   if (n) return `<div class="warn r"><span>${n} ${n === 1 ? 'عملية محفوظة' : 'عمليات محفوظة'} على التلفون وبعدها ما وصلت${S.sync === 'busy' ? '. عم تنبعت...' : why ? '. ' + why : ''}</span><button data-a="sync" class="alt" style="height:44px">إرسال</button></div>`;
@@ -127,6 +127,8 @@ function status() {
 function paintStatus(fresh) {
   if (fresh && ['home', 'orders', 'done', 'detail'].includes(S.screen)) return render(true);
   if (fresh && S.screen === 'order') return paintList();
+  if (fresh && S.screen === 'items') return paintItems();
+  if (fresh && S.screen === 'item') return render(true);
   const e = $('#st'); if (e) e.innerHTML = status();
 }
 const V = {
@@ -147,17 +149,17 @@ const V = {
     const total = own ? (p ? p.sales : 0) + add : os.reduce((t, o) => t + o.total, 0), count = own ? (p ? p.count : 0) + wait.length : os.length;
     const low = cat().items.filter((i) => i.k === 'Low stock' || i.k === 'Out of stock');
     return head('أهلا، ' + S.user, '', '<button data-a="logout">خروج</button>') + `<main>
-    <button class="go big" data-a="new" style="height:${own ? 84 : 140}px"><span class="r" style="justify-content:center">${ic('M12 5v14M5 12h14', 30, 3)}طلب جديد</span></button><div id="st">${status()}</div>
+    <button class="go big" data-a="new" style="height:${own ? 84 : 140}px"><span class="r" style="justify-content:center">${ic('M12 5v14M5 12h14', 30, 3)}طلب جديد</span></button><div id="st">${status()}</div>${prepCard()}
     ${own ? `<div class="seg" style="grid-template-columns:1fr 1fr">${[['day', 'اليوم'], ['month', 'هذا الشهر']].map((x) => `<button data-a="period" data-v="${x[0]}" class="${S.period === x[0] ? 'on' : ''}">${x[1]}</button>`).join('')}</div>` : ''}
     <div class="card" style="gap:2px"><div class="m">${own ? (S.period === 'day' ? 'مبيعات اليوم' : 'مبيعات الشهر') : 'مبيعاتي اليوم'}</div><div class="r"><span style="font-size:36px" class="b">${usd(r2(total))}</span><span class="m">${count} طلبات</span></div><div class="m">${ll(total)}</div>
     ${p ? `<div class="r" style="border-top:1px solid #DFE6EE;margin-top:10px;padding-top:10px"><span class="b">الربح</span><span class="b" style="font-size:25px;color:${p.profit < 0 ? '#8C1616' : '#1B6B45'}">${usd(r2(p.profit))}</span></div>` : ''}</div>
     ${p ? `<div class="card">${D.users.map((u) => `<div class="r"><span>${esc(u.name)}</span><span class="b">${usd(p.by[u.name] || 0)}</span></div>`).join('')}</div>` : ''}
     ${own && low.length ? `<div class="card"><div class="b">قارب على النفاد (${low.length})</div>${low.slice(0, 30).map((i) => `<div class="r"><span class="g">${esc(i.n)}</span><span class="b" style="color:#7A4E00">${i.s > 0 ? 'باقي ' + i.s : 'نفد'}</span></div>`).join('')}</div>` : ''}</main>` + nav();
   },
-  order: () => head('طلب جديد', 'home') + `<label class="find">${ic('M20 20l-4.3-4.3M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0')}<input id="q" value="${esc(S.q)}" placeholder="اسم الصنف أو الكود" aria-label="بحث" autocomplete="off"></label><main id="list">${list()}</main><div class="foot" id="foot">${foot()}</div>`,
+  order: () => head('طلب جديد', 'home') + `<label class="find">${ic('M20 20l-4.3-4.3M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0')}<input id="q" value="${esc(S.q)}" placeholder="اسم، كود أو باركود" aria-label="بحث" autocomplete="off"><button data-a="scanSale" class="scan" aria-label="سكان">${ic(BAR, 26, 2)}</button></label><main id="list">${list()}</main><div class="foot" id="foot">${foot()}</div>`,
   confirm() {
     const left = reserved();
-    return head('تأكيد البيع', 'order') + `<main><div class="card">${lines().map((l) => `<div class="r"><div class="g"><div class="nm">${esc(l.i.n)}</div><div class="s ${l.q > l.i.s - (left[l.i.c] || 0) ? 'red' : 'm'}">${l.q} × ${usd(l.i.p)}${l.q > l.i.s - (left[l.i.c] || 0) ? ' · أكثر من المخزون' : ''}</div></div><span class="b">${usd(l.i.p * l.q)}</span></div>`).join('')}
+    return head('تأكيد البيع', 'order') + `<main><div class="card">${lines().map((l) => `<div class="r">${thumb(l.i.c, 44)}<div class="g"><div class="nm">${esc(l.i.n)}</div><div class="s ${l.q > l.i.s - (left[l.i.c] || 0) ? 'red' : 'm'}">${l.q} × ${usd(l.i.p)}${l.q > l.i.s - (left[l.i.c] || 0) ? ' · أكثر من المخزون' : ''}</div></div><span class="b">${usd(l.i.p * l.q)}</span></div>`).join('')}
     <div class="r" style="border-top:1px solid #DFE6EE;padding-top:10px"><span>المجموع</span><span class="b">${usd(sub())}</span></div></div>
     <div class="card"><div class="r"><span class="b">تعديل السعر</span><span class="m s">${isOwner() ? 'المالك: بدون حد' : `الحد: ${cat().limit}% زيادة أو نقصان`}</span></div><div class="seg l" id="pct" style="grid-template-columns:repeat(5,1fr)">${pcts()}</div>
     <label class="r"><span class="b">المبلغ النهائي $</span><input id="fin" class="box l" inputmode="decimal" style="width:150px;text-align:center;font-size:22px;font-weight:700" value="${S.final === null ? sub().toFixed(2) : esc(S.final)}"></label><div id="bad">${badBox()}</div></div>
@@ -188,12 +190,13 @@ const V = {
 };
 function list() {
   const w = norm(S.q).split(/\s+/).filter(Boolean), left = reserved();
-  let a = cat().items.filter((i) => { const t = norm(i.n + ' ' + i.e + ' ' + i.c); return w.every((x) => t.includes(x)); });
+  let a = cat().items.filter((i) => { const t = norm(i.n + ' ' + i.e + ' ' + i.c + ' ' + info(i.c).b.join(' ')); return w.every((x) => t.includes(x)); });
   if (!w.length) a = a.filter((i) => S.cart[i.c]).concat(a.filter((i) => !S.cart[i.c]));
   const more = a.length - 60;
   return a.slice(0, 60).map((i) => { const n = S.cart[i.c] || 0, st = i.s - (left[i.c] || 0);
-    return `<div class="it ${n ? 'on' : ''}"><div class="r"><div class="g"><div class="nm">${esc(i.n)}</div><div class="m s">كود ${i.c} · ${st > 0 ? 'متوفر ' + st : 'غير متوفر'}</div><div><span class="b" style="font-size:18px">${usd(i.p)}</span> <span class="m s">${ll(i.p)}</span></div></div>
-    ${n ? `<div class="step"><button data-a="dec" data-v="${i.c}" aria-label="ناقص">−</button><input data-c="${i.c}" inputmode="numeric" value="${n}" aria-label="الكمية"><button class="p" data-a="inc" data-v="${i.c}" aria-label="زائد">+</button></div>` : `<button class="add" data-a="inc" data-v="${i.c}">أضف</button>`}</div>
+    return `<div class="it ${n ? 'on' : ''}"><div class="r">${thumb(i.c, 60, true)}<div class="g"><div class="nm">${esc(i.n)}</div><div class="m s">كود ${i.c} · ${st > 0 ? 'متوفر ' + st : 'غير متوفر'}</div><div><span class="b" style="font-size:18px">${usd(i.p)}</span> <span class="m s">${ll(i.p)}</span></div></div>
+    ${n ? '' : `<button class="add" data-a="inc" data-v="${i.c}">أضف</button>`}</div>
+    ${n ? `<div class="r" style="margin-top:8px"><span class="b">${usd(r2(i.p * n))}</span><div class="step"><button data-a="dec" data-v="${i.c}" aria-label="ناقص">−</button><input data-c="${i.c}" inputmode="numeric" value="${n}" aria-label="الكمية"><button class="p" data-a="inc" data-v="${i.c}" aria-label="زائد">+</button></div></div>` : ''}
     ${n > st ? '<div class="warn s" style="margin-top:8px">الكمية أكثر من المخزون. تأكد من القطع، وفيك تكمّل.</div>' : ''}</div>`; }).join('') +
     (more > 0 ? `<div class="m" style="text-align:center">في ${more} صنف بعد. اكتب بالبحث لتلاقيهم.</div>` : '') + (a.length ? '' : `<div class="m" style="text-align:center;padding:30px 0">${cat().items.length ? 'ما في صنف بهالاسم. جرّب كلمة أقصر أو الكود.' : 'الأصناف بعدها ما نزلت. لازم انترنت لأول مرة.'}</div>`);
 }
@@ -215,7 +218,7 @@ async function login() {
   if (D.pins[S.user] === h) { S.pinOk = pin; S.pin = ''; go('home'); sync(); return; }   // works without internet after the first time
   S.sync = 'busy'; render();
   const user = S.user, r = await sync(pin); S.pin = ''; if (S.sync === 'busy') S.sync = 'idle';
-  if (r && r.ok && user === S.user) { D.pins[user] = h; save('pins'); S.pinOk = pin; go('home'); return; }
+  if (r && r.ok && user === S.user) { D.pins[user] = h; save('pins'); S.pinOk = pin; go('home'); sendEdits(); return; }
   S.msg = !r ? 'ما في اتصال. أول دخول بدو انترنت.' : { pin: 'الرقم السري غلط.', locked: 'محاولات كثيرة. جرّب بعد 10 دقائق.', key: 'كود الاتصال تغيّر. اضغط "الاتصال" وحط الكود الجديد.' }[r.error] || 'الملف ما عم يجاوب. جرّب بعد شوي.';
   render();
 }
@@ -246,7 +249,7 @@ document.addEventListener('click', (e) => {
     period: () => { S.period = v; render(true); }, range: () => { S.range = v; S.day = ''; render(); if (v !== 'day') loadHist(); }, day: () => { S.day = S.day === v ? '' : v; render(true); }, hist: () => loadHist(true), inc: () => { setQty(v, (S.cart[v] || 0) + 1); if (document.activeElement.dataset.c) document.activeElement.blur(); paintList(); }, dec: () => { setQty(v, (S.cart[v] || 0) - 1); if (document.activeElement.dataset.c) document.activeElement.blur(); paintList(); },
     pct: () => { S.final = v === '0' ? null : pval(+v).toFixed(2); $('#fin').value = S.final === null ? sub().toFixed(2) : S.final; paintPrice(); }, pay: () => { S.pay = v; render(true); }, save: saveSale,
     open: () => { S.open = v; go('detail'); }, reason: () => { S.reason = v; render(true); },
-    cancel: () => { const o = ranged().find((x) => x.id === S.open); if (!o || !S.reason) return; D.cancels.push({ id: o.id, by: S.user, date: today(), reason: S.reason }); save('cancels'); go('orders'); toast('انلغى الطلب'); sync(); } }[b.dataset.a])();
+    cancel: () => { const o = ranged().find((x) => x.id === S.open); if (!o || !S.reason) return; D.cancels.push({ id: o.id, by: S.user, date: today(), reason: S.reason }); save('cancels'); go('orders'); toast('انلغى الطلب'); sync(); } }[b.dataset.a] || (() => A3[b.dataset.a](v, b)))();
 });
 document.addEventListener('input', (e) => {
   const t = e.target;
@@ -255,5 +258,4 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('focusin', (e) => { if (e.target.dataset.c || e.target.id === 'fin') e.target.select(); });
 document.addEventListener('focusout', (e) => { if (e.target.dataset.c) setTimeout(() => { if (S.screen === 'order') paintList(); }, 150); });
-window.onBack = () => { const b = { order: 'home', confirm: 'order', orders: 'home', detail: 'orders', done: 'home' }[S.screen]; if (b) { go(b); return true; } return false; };
-render();
+window.onBack = () => { if (closeCam()) return true; const b = { order: 'home', confirm: 'order', orders: 'home', detail: 'orders', done: 'home', items: 'home', item: S.itemBack, pick: S.pickBack }[S.screen]; if (b) { go(b); return true; } return false; };

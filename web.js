@@ -22,6 +22,6 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 if ('serviceWorker' in navigator) {
   // a new version replaces the old one by itself, but never in the middle of a sale
   const had = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && (S.screen === 'login' || S.screen === 'home') && !S.pin && !busy) location.reload(); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && (S.screen === 'login' || S.screen === 'home') && !S.pin && !busy && !CM.on) location.reload(); });
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
